@@ -56,6 +56,31 @@ sudo journalctl -u hermes -f
 cd /opt/hermes && ./run.sh        # run in the foreground
 ```
 
+## Run with Docker (GHCR on Raspberry Pi)
+
+If the GHCR package is private, authenticate once on the Pi:
+
+```bash
+docker login ghcr.io
+```
+
+Prepare the `data/` directory with `data/hermes.env` (from `hermes.env.example`) and `data/client.lic`:
+
+```bash
+mkdir -p data
+cp hermes.env.example data/hermes.env
+# Edit data/hermes.env to set SUPERADMIN_PASS and HERMES_HOTSPOT_PASS (8+ chars)
+# Copy your signed client.lic into data/client.lic
+```
+
+Start, inspect logs, and update manually with `docker compose` (uses `docker-compose.yml` in Full Pi mode):
+
+```bash
+docker compose up -d
+docker compose logs -f
+docker compose pull && docker compose up -d
+```
+
 ## Console
 
 `http://<pi-ip>:8080`. Sign in as `superadmin` (override with `SUPERADMIN_USER`) with `SUPERADMIN_PASS`.

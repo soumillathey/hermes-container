@@ -1,0 +1,14 @@
+services:
+  hermes:
+    image: ghcr.io/soumillathey/hermes-container:release
+    container_name: hermes
+    restart: unless-stopped
+    stop_grace_period: 15s
+    network_mode: host
+    privileged: true
+    env_file: ./data/hermes.env
+    volumes:
+      - ./data:/app/data
+      - /run/dbus/system_bus_socket:/run/dbus/system_bus_socket
+      - /etc/NetworkManager/dnsmasq-shared.d:/etc/NetworkManager/dnsmasq-shared.d
+      - /etc/hosts:/etc/hosts

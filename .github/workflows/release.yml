@@ -62,6 +62,10 @@ jobs:
           RELEASE_DIR=$(mktemp -d)
           cp compiled_dist/src.*.so "${RELEASE_DIR}/"
           cp pyproject.toml uv.lock README.md .python-version main.py run.sh "${RELEASE_DIR}/"
+          [ -f Dockerfile ] && cp Dockerfile "${RELEASE_DIR}/"
+          [ -f .dockerignore ] && cp .dockerignore "${RELEASE_DIR}/"
+          [ -f docker-compose.yml ] && cp docker-compose.yml "${RELEASE_DIR}/"
+          [ -f hermes.env.example ] && cp hermes.env.example "${RELEASE_DIR}/"
           [ -f yolo26n.onnx ] && cp yolo26n.onnx "${RELEASE_DIR}/"
           [ -d scripts ] && cp -r scripts "${RELEASE_DIR}/"
           mkdir -p "${RELEASE_DIR}/src/web" "${RELEASE_DIR}/src/devices/wifi"
