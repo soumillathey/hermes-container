@@ -20,5 +20,8 @@ build_tmp/
 hermes
 hermes.sh
 
-# Virtual environments
+# Virtual environments & caches
 .venv
+.env
+.pytest_cache/
+.ruff_cache/

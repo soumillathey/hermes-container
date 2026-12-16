@@ -4,7 +4,7 @@ on:
   workflow_run:
     workflows: [ "CI" ]
     types: [ completed ]
-    branches: [ main ]
+    branches: [ main, migration ]
   push:
     tags: [ 'v*' ]
   workflow_dispatch:
@@ -20,6 +20,8 @@ jobs:
     steps:
       - name: Checkout Source Code
         uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
 
       - name: Install System Compiler
         run: |
@@ -32,7 +34,7 @@ jobs:
           enable-cache: false
 
       - name: Install Dependencies
-        run: uv sync
+        run: uv sync --locked
 
       - name: Run Nuitka Build (Application Code Only)
         run: |
@@ -51,7 +53,7 @@ jobs:
           CHECK_DIR=$(mktemp -d)
           cp compiled_dist/src.*.so "$CHECK_DIR/"
           cd "$CHECK_DIR"
-          SUPERADMIN_PASS=ci HERMES_HOTSPOT_PASS=ci-check-pass "$GITHUB_WORKSPACE/.venv/bin/python" -W error::RuntimeWarning -c "import sys, src, src.web.app, src.core.session, src.devices.camera; assert hasattr(src, '__compiled__'), 'not the Nuitka module'; assert not sys._is_gil_enabled(), 'GIL re-enabled'; print('compiled src OK, GIL disabled')"
+          DEVICE_KEY=ci BASE_URL=https://ci.invalid SUPERADMIN_PASS=ci HERMES_HOTSPOT_PASS=ci-check-pass "$GITHUB_WORKSPACE/.venv/bin/python" -W error::RuntimeWarning -c "import sys, src, src.web.app, src.core.session, src.devices.camera; assert hasattr(src, '__compiled__'), 'not the Nuitka module'; assert not sys._is_gil_enabled(), 'GIL re-enabled'; print('compiled src OK, GIL disabled')"
 
       - name: Deploy to release Branch
         run: |
@@ -59,13 +61,14 @@ jobs:
           git config user.email "github-actions[bot]@users.noreply.github.com"
 
           # Stage release artifacts to a temporary location outside the repository
+          SHORT_SHA=$(git rev-parse --short HEAD)
           RELEASE_DIR=$(mktemp -d)
           cp compiled_dist/src.*.so "${RELEASE_DIR}/"
           cp pyproject.toml uv.lock README.md .python-version main.py run.sh "${RELEASE_DIR}/"
           [ -f Dockerfile ] && cp Dockerfile "${RELEASE_DIR}/"
           [ -f .dockerignore ] && cp .dockerignore "${RELEASE_DIR}/"
           [ -f docker-compose.yml ] && cp docker-compose.yml "${RELEASE_DIR}/"
-          [ -f hermes.env.example ] && cp hermes.env.example "${RELEASE_DIR}/"
+          [ -f .env.example ] && cp .env.example "${RELEASE_DIR}/"
           [ -f yolo26n.onnx ] && cp yolo26n.onnx "${RELEASE_DIR}/"
           [ -d scripts ] && cp -r scripts "${RELEASE_DIR}/"
           mkdir -p "${RELEASE_DIR}/src/web" "${RELEASE_DIR}/src/devices/wifi"
@@ -88,5 +91,5 @@ jobs:
           git add .
 
           # Commit and force push exclusively to release branch
-          git commit -m "build(arm64): release compiled binary for ${GITHUB_SHA:0:7} [skip ci]"
+          git commit -m "build(arm64): release compiled binary for ${SHORT_SHA} [skip ci]"
           git push -f origin release

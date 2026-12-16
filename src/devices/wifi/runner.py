@@ -1,16 +1,15 @@
 """runner.py — Serialized nmcli subprocess execution with simulation mode."""
 from __future__ import annotations
 
-import logging
 import os
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
-from src.devices.wifi.activity import is_nmcli_busy, nmcli_lock
+from loguru import logger
 
-logger = logging.getLogger(__name__)
+from src.devices.wifi.activity import nmcli_lock
 
 SIMULATION_STATE: dict[str, Any] = {
     "enabled": False,
@@ -34,17 +33,21 @@ def get_wifi_interface() -> str:
     return "wlan0"
 
 
+def sudo_prefix() -> list[str]:
+    """`sudo -n` when not running as root and sudo exists, else nothing."""
+    return ["sudo", "-n"] if os.geteuid() != 0 and shutil.which("sudo") else []
+
+
 def run_nmcli(args: list[str], timeout: float = 15.0, warn: bool = True) -> tuple[int, str]:
     """Execute nmcli command with exclusive locking."""
     if not is_nmcli_available() or SIMULATION_STATE["enabled"]:
         return 0, "Simulation OK"
-    pfx = ["sudo", "-n"] if getattr(os, "geteuid", lambda: 0)() != 0 and shutil.which("sudo") else []
     with nmcli_lock:
         try:
-            res = subprocess.run(pfx + ["nmcli"] + args, capture_output=True, text=True, timeout=timeout, check=False)
+            res = subprocess.run(sudo_prefix() + ["nmcli"] + args, capture_output=True, text=True, timeout=timeout, check=False)
             out = (res.stdout or res.stderr).strip()
             if res.returncode != 0 and warn:
-                logger.warning("nmcli error (%d): %s", res.returncode, out)
+                logger.warning(f"nmcli error ({res.returncode}): {out}")
             return res.returncode, out
         except subprocess.TimeoutExpired:
             return 124, "nmcli command timed out"
@@ -52,4 +55,4 @@ def run_nmcli(args: list[str], timeout: float = 15.0, warn: bool = True) -> tupl
             return 1, str(e)
 
 
-__all__ = ["SIMULATION_STATE", "get_wifi_interface", "is_nmcli_available", "is_nmcli_busy", "run_nmcli"]
+__all__ = ["SIMULATION_STATE", "get_wifi_interface", "is_nmcli_available", "run_nmcli", "sudo_prefix"]

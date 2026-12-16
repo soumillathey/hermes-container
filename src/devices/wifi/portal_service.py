@@ -1,7 +1,7 @@
 """portal_service.py — Unified manager for DNS and HTTP captive portal services."""
 from __future__ import annotations
 
-import logging
+from loguru import logger
 
 from src.devices.wifi.constants import (
     DEFAULT_DNS_PORT,
@@ -16,17 +16,12 @@ from src.devices.wifi.portal_dns import CaptiveDNSServer
 from src.devices.wifi.portal_hosts import ensure_local_domain
 from src.devices.wifi.portal_http import CaptiveHTTPServer
 
-logger = logging.getLogger(__name__)
-
 
 class PortalService:
     def __init__(self) -> None:
         self._dns: CaptiveDNSServer | None = None
         self._http: CaptiveHTTPServer | None = None
         self._active = False
-
-    def is_running(self) -> bool:
-        return self._active
 
     def start(self, ip: str = DEFAULT_GATEWAY_IP, http_port: int = DEFAULT_PORTAL_PORT, dns_port: int = DEFAULT_DNS_PORT, iface: str = "wlan0") -> bool:
         if self._active: return True
@@ -37,7 +32,7 @@ class PortalService:
         dns_ok, http_ok = self._dns.start(), self._http.start()
         setup_nm_capport_config(ip, self._http.port if (not self._http._redirected and self._http.port != 80) else 80)
         self._active = http_ok
-        logger.info("Captive portal status: HTTP=%s, DNS=%s", http_ok, dns_ok)
+        logger.info(f"Captive portal status: HTTP={http_ok}, DNS={dns_ok}")
         return self._active
 
     def stop(self) -> None:
@@ -55,4 +50,4 @@ class PortalService:
 
 portal_service = PortalService()
 
-__all__ = ["PortalService", "portal_service"]
+__all__ = ["portal_service"]

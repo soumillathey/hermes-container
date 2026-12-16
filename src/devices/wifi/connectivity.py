@@ -1,17 +1,17 @@
-"""connectivity.py — Probes Gluvok cloud host first, with DNS socket fallback."""
+"""connectivity.py — Probes Janus cloud host first, with DNS socket fallback."""
 from __future__ import annotations
 
 import socket
 from urllib.parse import urlparse
 
-from src.config import constants
+from src.config import config
 
 CHECK_TARGETS = (("1.1.1.1", 53), ("8.8.8.8", 53))
 
 
 def _check_targets() -> tuple[tuple[str, int], ...]:
     try:
-        parsed = urlparse(constants.GLUVOK_BASE_URL)
+        parsed = urlparse(config.base_url)
         if parsed.hostname:
             port = parsed.port or (443 if parsed.scheme == "https" else 80)
             return ((parsed.hostname, port), *CHECK_TARGETS)
@@ -21,13 +21,13 @@ def _check_targets() -> tuple[tuple[str, int], ...]:
 
 
 def is_network_connected(timeout: float = 1.5) -> bool:
-    """Probes Gluvok cloud host first, then DNS targets, to verify connectivity."""
+    """Probes Janus cloud host first, then DNS targets, to verify connectivity."""
     # ponytail: getaddrinfo is unbounded; watchdog-thread only, so it delays detection, never UART.
     for host, port in _check_targets():
         try:
             with socket.create_connection((host, port), timeout=timeout):
                 return True
-        except (OSError, TimeoutError):
+        except OSError:
             continue
     return False
 

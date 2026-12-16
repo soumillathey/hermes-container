@@ -32,7 +32,7 @@ class TestWiFiManager(unittest.TestCase):
             raise OSError("DNS blocked")
 
         with (
-            patch("src.config.constants.GLUVOK_BASE_URL", "https://staging.example.com:8443"),
+            patch("src.config.config.base_url", "https://staging.example.com:8443"),
             patch("socket.create_connection", side_effect=fake_conn),
         ):
             self.assertTrue(connectivity.is_network_connected())
@@ -49,7 +49,7 @@ class TestWiFiManager(unittest.TestCase):
             raise OSError("Cloud down")
 
         with (
-            patch("src.config.constants.GLUVOK_BASE_URL", "https://gluvok.vercel.app"),
+            patch("src.config.config.base_url", "https://gluvok.vercel.app"),
             patch("socket.create_connection", side_effect=fake_conn),
         ):
             self.assertTrue(connectivity.is_network_connected())
@@ -64,7 +64,7 @@ class TestWiFiManager(unittest.TestCase):
             raise OSError("Unreachable")
 
         with (
-            patch("src.config.constants.GLUVOK_BASE_URL", "https://host:abc"),
+            patch("src.config.config.base_url", "https://host:abc"),
             patch("socket.create_connection", side_effect=fake_conn),
         ):
             self.assertFalse(connectivity.is_network_connected())
@@ -85,7 +85,7 @@ class TestWiFiManager(unittest.TestCase):
         mock_save.assert_called_once()
 
     def test_scan_and_available_networks(self) -> None:
-        nets = scanner.get_available_networks()
+        nets = scanner.scan_networks()
         self.assertIsInstance(nets, list)
         self.assertTrue(len(nets) > 0)
         self.assertIn("ssid", nets[0])
@@ -97,7 +97,6 @@ class TestWiFiManager(unittest.TestCase):
 
     def test_availability_flags(self) -> None:
         self.assertIsInstance(runner.is_nmcli_available(), bool)
-        self.assertTrue(connection.get_existing_profile("AnySSID"))
 
 
 class TestConnectWifiHardening(unittest.TestCase):

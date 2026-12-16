@@ -8,17 +8,16 @@ One transmission per session; resets only when weight returns to zero.
 
 from __future__ import annotations
 
-import logging
 import threading
 import time
+import uuid
 from enum import Enum
 from typing import Any
 
-from src.config import config
-from src.config.constants import STABILITY_DURATION, STABILITY_TOLERANCE
-from src.core.session import session_manager
+from loguru import logger
 
-logger = logging.getLogger(__name__)
+from src.config import config
+from src.core.session import session_manager
 
 
 class ScaleState(Enum):
@@ -45,27 +44,35 @@ class ScaleStabilityMachine:
         return self._is_online
 
     def set_network_status(self, is_online: bool) -> None:
-        """Immediately blocks and cancels active weighment session when offline."""
+        """Immediately blocks and cancels active weighment session when offline (unless queueing offline)."""
         with self._lock:
+            came_online = is_online and not self._is_online
             self._is_online = is_online
-            if not is_online:
+            if not is_online and not config.offline_queue_enabled:
                 self.abort_offline_session()
+        if came_online:
+            from src.core import outbox
+
+            outbox.wake_outbox_drain()  # deliver what queued up while offline, now
 
     def abort_offline_session(self) -> None:
         """Aborts active weighment session and resets session manager."""
         with self._lock:
             if self.state != ScaleState.SCALE_IDLE:
                 logger.warning("[Scale] Wi-Fi lost. Immediately aborting active weighment session.")
-                self._reset_candidate_state()
-                session_manager.reset_session()
-                from src.devices import led_controller
-                led_controller.set_idle()
+                self._close_session()
 
     def _reset_candidate_state(self):
         self.state = ScaleState.SCALE_IDLE
         self._current_stable_candidate = 0.0
         self._candidate_start_time = 0.0
         self._mid_stability_triggered = False
+
+    def _close_session(self) -> None:
+        self._reset_candidate_state()
+        session_manager.reset_session()
+        from src.devices import led_controller
+        led_controller.set_idle()
 
     def _log_weight_change(self, parsed_weight: float):
         if abs(parsed_weight - self._last_printed_weight) >= 0.1:
@@ -76,32 +83,18 @@ class ScaleStabilityMachine:
             self._last_printed_weight = parsed_weight
 
     def _handle_zero_or_subthreshold(self, parsed_weight: float) -> bool:
-        if parsed_weight <= 0.0:
-            if self.state != ScaleState.SCALE_IDLE:
-                logger.info(
-                    "[Scale Session] Weight returned to zero. "
-                    "Session closed. Ready for next weighing."
-                )
-                self._reset_candidate_state()
-                session_manager.reset_session()
-                from src.devices import led_controller
-                led_controller.set_idle()
-            return True
-
-        if parsed_weight < config.weight_threshold:
-            was_active = self.state != ScaleState.SCALE_IDLE
-            self._reset_candidate_state()
-            session_manager.reset_session()
-            if was_active:
-                from src.devices import led_controller
-                led_controller.set_idle()
-            return True
-
-        return False
+        """Closes the session once the weight is zero or under the threshold; True when it was."""
+        if parsed_weight > 0.0 and parsed_weight >= config.weight_threshold:
+            return False
+        if self.state != ScaleState.SCALE_IDLE:
+            if parsed_weight <= 0.0:
+                logger.info("[Scale Session] Weight returned to zero. Session closed. Ready for next weighing.")
+            self._close_session()
+        return True
 
     def _evaluate_stability_window(self, parsed_weight: float, now: float):
-        duration = getattr(config, "stability_duration", STABILITY_DURATION)
-        tolerance = getattr(config, "stability_tolerance", STABILITY_TOLERANCE)
+        duration = config.stability_duration
+        tolerance = config.stability_tolerance
         if abs(parsed_weight - self._current_stable_candidate) <= tolerance:
             elapsed = now - self._candidate_start_time
             if elapsed >= (duration / 2.0) and not self._mid_stability_triggered:
@@ -132,7 +125,7 @@ class ScaleStabilityMachine:
             self._process_new_weight(parsed_weight)
 
     def _process_new_weight(self, parsed_weight: float):
-        if not self._is_online:
+        if not self._is_online and not config.offline_queue_enabled:
             return
 
         now = time.time()
@@ -165,19 +158,20 @@ class ScaleStabilityMachine:
         self._evaluate_stability_window(parsed_weight, now)
 
     def _trigger_upload(self, session_package: dict[str, Any]) -> str:
-        """Transmits session directly to Gluvok Cloud if online; drops if offline."""
+        """Transmits session directly to Janus Cloud if online; queues it in the outbox if offline."""
         session_id = str(session_package.get("session_id", "UNKNOWN"))
 
         if not self._is_online:
-            logger.warning(
-                f"[Weighment] Wi-Fi offline. Weighment {session_id} discarded."
-            )
-            from src.core.telemetry import record_system_event, record_unsent_weighment
-            record_unsent_weighment()
-            record_system_event(
-                "WEIGHMENT_DISCARDED",
-                f"Session {session_id} discarded: Wi-Fi offline",
-            )
+            # The drain thread delivers it once Wi-Fi is back; enqueue() logs and counts it if it can't be kept.
+            from src.config.constants import LED_CLOUD_SUCCESS_DURATION
+            from src.core import outbox
+            from src.core.telemetry import record_system_event
+            from src.devices import led_controller
+            from src.integrations.janus import package_to_entry
+
+            if outbox.enqueue(str(uuid.uuid7()), *package_to_entry(session_package)):
+                record_system_event("WEIGHMENT_QUEUED", f"Session {session_id} queued: Wi-Fi offline")
+                led_controller.trigger_recorded(LED_CLOUD_SUCCESS_DURATION)  # recorded: the truck may leave
             return session_id
 
         logger.info(f"[Weighment] Transmitting session {session_id} directly to cloud...")
@@ -191,48 +185,43 @@ class ScaleStabilityMachine:
 
     def _transmit_online_weighment(self, session_package: dict[str, Any]) -> None:
         from src.config.constants import LED_CLOUD_SUCCESS_DURATION
+        from src.core import outbox
         from src.core.telemetry import record_unsent_weighment
         from src.devices import led_controller
-        from src.integrations.gluvok import post_to_cloud
+        from src.integrations.janus import (
+            is_validation_rejection,
+            package_to_entry,
+            post_to_cloud,
+        )
 
         session_id = str(session_package.get("session_id", "UNKNOWN"))
+        # One key per weighment, minted before the first attempt: the outbox replays it unchanged.
+        key = str(uuid.uuid7())
         try:
-            ok, entry_id, err, _timed_out = post_to_cloud(session_package)
+            ok, entry_id, err, _timed_out = post_to_cloud(
+                session_package, idempotency_key=key, on_retry=led_controller.set_upload_retrying
+            )
         except (OSError, RuntimeError, ValueError) as exc:
-            logger.error(f"[Weighment] Direct cloud upload error for {session_id}: {exc}")
-            record_unsent_weighment()
+            ok, entry_id, err = False, None, f"{type(exc).__name__}: {exc}"
+        if ok:
+            led_controller.trigger_recorded(LED_CLOUD_SUCCESS_DURATION)
+            logger.info(f"[Weighment] Uploaded session {session_id} to cloud (entry {entry_id}).")
             return
-        if not ok:
-            logger.error(f"[Weighment] Cloud upload failed for {session_id}: {err}")
-            record_unsent_weighment()
-            return
-        led_controller.trigger_cloud_success(LED_CLOUD_SUCCESS_DURATION)
-        logger.info(f"[Weighment] Uploaded session {session_id} to cloud (entry {entry_id}).")
+        logger.error(f"[Weighment] Cloud upload failed for {session_id}: {err}")
+        if config.offline_queue_enabled and not is_validation_rejection(err):
+            if outbox.enqueue(key, *package_to_entry(session_package)):
+                led_controller.trigger_recorded(LED_CLOUD_SUCCESS_DURATION)  # recorded: the truck may leave
+        else:
+            record_unsent_weighment()  # queue off, or a rejected entry whose replay can never succeed
 
-    def reset(self):
-        """Manually reset the state machine."""
-        with self._lock:
-            self.state = ScaleState.SCALE_IDLE
-            self.last_weight = 0.0
-            self._current_stable_candidate = 0.0
-            self._candidate_start_time = 0.0
-            self._last_printed_weight = -9999.0
-            session_manager.reset_session()
-            from src.devices import led_controller
-            led_controller.set_idle()
-
-
-# Module-level singleton
 scale_state_machine = ScaleStabilityMachine()
 
 
 def process_new_weight(weight: float):
-    """Convenience function used by scale driver."""
     scale_state_machine.process_new_weight(weight)
 
 
 def get_scale_state() -> ScaleState:
-    """Expose current state."""
     return scale_state_machine.state
 
 

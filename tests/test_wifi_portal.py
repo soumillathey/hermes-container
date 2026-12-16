@@ -39,7 +39,7 @@ class TestWiFiPortal(unittest.TestCase):
         try:
             base = f"http://127.0.0.1:{http_srv.port}"
             with opener.open(f"{base}/", timeout=3.0) as r:
-                self.assertEqual(r.status, 200); self.assertIn("Gluvok Hermes", r.read().decode())
+                self.assertEqual(r.status, 200); self.assertIn("Janus Hermes", r.read().decode())
             with opener.open(f"{base}/networks", timeout=3.0) as r:
                 self.assertEqual(r.status, 200); self.assertIsInstance(json.loads(r.read().decode()), list)
             req = urllib.request.Request(f"{base}/generate_204", headers={"Host": "connectivitycheck.gstatic.com"})
@@ -80,7 +80,7 @@ class TestPortalConnectAuth(unittest.TestCase):
 
     @staticmethod
     def _creds(**extra: str) -> bytes:
-        return json.dumps({"ssid": "Office", "password": "pw", "userid": "superadmin", "admin_password": "test-admin-pass", **extra}).encode()
+        return json.dumps({"ssid": "Office", "password": "pw", "admin_password": "test-admin-pass", **extra}).encode()
 
     @patch("src.devices.wifi.portal_handlers.connect_to_wifi")
     def test_connect_without_credentials_is_401(self, mock_connect: MagicMock) -> None:

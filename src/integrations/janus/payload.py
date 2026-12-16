@@ -1,0 +1,61 @@
+"""payload.py — What Hermes sends: the plate, the weight and the JPEG parts of one entry."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from loguru import logger
+
+from src.config.constants import CLOUD_MAX_IMAGE_BYTES, CLOUD_MAX_IMAGES
+
+_NO_PLATE_VALUES = ("UNKNOWN_PLATE", "UNKNOWN", "NONE", "NULL", "SUCCESS")
+# An entry without photos still carries one empty `images` part.
+EMPTY_IMAGE_PART = ("images", ("truck_001.jpg", b"", "image/jpeg"))
+
+
+def normalize_plate(value: object) -> str:
+    """Normalise a plate string; placeholder or empty values become NO_PLATE_DETECTED."""
+    plate = str(value or "NO_PLATE_DETECTED").strip().upper()
+    return "NO_PLATE_DETECTED" if not plate or plate in _NO_PLATE_VALUES else plate
+
+
+def build_multipart_files(
+    images: list[tuple[str, bytes]] | None,
+) -> tuple[list[tuple[str, tuple[str, bytes, str]]], bool]:
+    # Inputs are already compressed by the session; send them as-is (no second lossy re-encode).
+    valid_images: list[tuple[str, bytes]] = []
+    if images:
+        for fname, b in images:
+            if b and isinstance(b, bytes):
+                valid_images.append((fname, b))
+
+    oversized = [fn for fn, b in valid_images if len(b) > CLOUD_MAX_IMAGE_BYTES]
+    if oversized:
+        logger.warning(f"[Janus API] Dropping images over {CLOUD_MAX_IMAGE_BYTES} bytes: {oversized}")
+        valid_images = [(fn, b) for fn, b in valid_images if len(b) <= CLOUD_MAX_IMAGE_BYTES]
+
+    if len(valid_images) > CLOUD_MAX_IMAGES:
+        logger.warning(f"[Janus API] {len(valid_images)} images; sending first {CLOUD_MAX_IMAGES}.")
+        valid_images = valid_images[:CLOUD_MAX_IMAGES]
+
+    if valid_images:
+        files: list[tuple[str, tuple[str, bytes, str]]] = [
+            ("images", (fn, b, "image/jpeg")) for fn, b in valid_images
+        ]
+        return files, True
+    return [EMPTY_IMAGE_PART], False
+
+
+def package_to_entry(session_payload: dict[str, Any]) -> tuple[str, float, list[tuple[str, bytes]]]:
+    """Extracts (plate, weight, images) from a session package; ANPR cameras sort first."""
+    plate = normalize_plate(session_payload.get("anpr_plate"))
+    weight = float(session_payload.get("weight", 0.0))
+
+    images_to_send: list[tuple[str, bytes]] = []
+    fleet_dict = session_payload.get("camera_snapshots", {})
+    if isinstance(fleet_dict, dict):
+        for cam_name in sorted(fleet_dict.keys()):
+            b = fleet_dict[cam_name]
+            if b and isinstance(b, bytes):
+                images_to_send.append((f"truck_{cam_name}.jpg", b))
+    return plate, weight, images_to_send

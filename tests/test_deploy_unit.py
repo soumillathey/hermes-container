@@ -131,27 +131,48 @@ def test_sudoers_covers_every_sudo_argv_the_code_runs(monkeypatch: pytest.Monkey
     assert "/usr/bin/nmcli" in allowed
 
 
-def test_secrets_env_text_forwards_optional_runtime_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+def _required_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DEVICE_KEY", "device-key")
+    monkeypatch.setenv("BASE_URL", "https://staging.gluvok.example")
     monkeypatch.setenv("SUPERADMIN_PASS", "admin-pw")
     monkeypatch.setenv("HERMES_HOTSPOT_PASS", "hotspot-pw")
-    monkeypatch.setenv("GLUVOK_BASE_URL", "https://staging.gluvok.example")
-    monkeypatch.setenv("ANPR_SERVER_TIMEOUT", "12")
-
-    env_text = secrets_env_text()
-    assert 'SUPERADMIN_PASS="admin-pw"\n' in env_text
-    assert 'HERMES_HOTSPOT_PASS="hotspot-pw"\n' in env_text
-    assert 'GLUVOK_BASE_URL="https://staging.gluvok.example"\n' in env_text
-    assert 'ANPR_SERVER_TIMEOUT="12"\n' in env_text
-
-    monkeypatch.delenv("GLUVOK_BASE_URL", raising=False)
-    monkeypatch.delenv("ANPR_SERVER_TIMEOUT", raising=False)
-    assert secrets_env_text() == 'SUPERADMIN_PASS="admin-pw"\nHERMES_HOTSPOT_PASS="hotspot-pw"\n'
+    monkeypatch.delenv("HERMES_OFFLINE_QUEUE", raising=False)
 
 
-@pytest.mark.parametrize(("name", "value"), [("GLUVOK_BASE_URL", "https://x\nEVIL=1"), *(("ANPR_SERVER_TIMEOUT", v) for v in ("abc", "0", "-1", "inf", "nan"))])
-def test_secrets_env_text_rejects_unsafe_values(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
-    monkeypatch.setenv("SUPERADMIN_PASS", "admin-pw")
-    monkeypatch.setenv("HERMES_HOTSPOT_PASS", "hotspot-pw")
-    monkeypatch.setenv(name, value)
+def test_secrets_env_text_writes_the_four_mandatory_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    _required_env(monkeypatch)
+    monkeypatch.setenv("ANPR_SERVER_TIMEOUT", "12")  # no longer a setting: never forwarded
+    assert secrets_env_text() == (
+        'DEVICE_KEY="device-key"\nBASE_URL="https://staging.gluvok.example"\n'
+        'SUPERADMIN_PASS="admin-pw"\nHERMES_HOTSPOT_PASS="hotspot-pw"\n'
+    )
+
+
+@pytest.mark.parametrize("name", ["DEVICE_KEY", "BASE_URL", "SUPERADMIN_PASS", "HERMES_HOTSPOT_PASS"])
+def test_secrets_env_text_refuses_to_deploy_without_a_mandatory_setting(monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    _required_env(monkeypatch)
+    monkeypatch.delenv(name)
     with pytest.raises(SystemExit):
         secrets_env_text()
+
+
+def test_secrets_env_text_rejects_unsafe_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    _required_env(monkeypatch)
+    monkeypatch.setenv("BASE_URL", "https://x\nEVIL=1")
+    with pytest.raises(SystemExit):
+        secrets_env_text()
+
+
+def test_rsync_never_touches_device_state_or_local_secrets() -> None:
+    from scripts.deploy import EXCLUDES
+
+    assert "--exclude=data" in EXCLUDES  # --delete would wipe the Pi's SQLite WAL and hermes.env
+    assert "--exclude=.env" in EXCLUDES
+
+
+def test_secrets_env_text_forwards_the_offline_queue_flag_only_when_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    _required_env(monkeypatch)
+    assert "HERMES_OFFLINE_QUEUE" not in secrets_env_text()
+
+    monkeypatch.setenv("HERMES_OFFLINE_QUEUE", "1")
+    assert secrets_env_text().endswith('HERMES_OFFLINE_QUEUE="1"\n')

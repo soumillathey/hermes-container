@@ -1,18 +1,26 @@
 """watchdog.py — Flap-debounced background Wi-Fi connectivity watchdog."""
 from __future__ import annotations
 
-import logging
 import threading
 import time
 
+from loguru import logger
+
+from src.core.wifi_vault import get_saved_wifi_networks, get_wifi_password
 from src.devices.wifi import hotspot
 from src.devices.wifi.activity import is_nmcli_busy, is_watchdog_suspended
+from src.devices.wifi.connection import connect_to_wifi
 from src.devices.wifi.connectivity import is_network_connected
 from src.devices.wifi.hotspot import is_hotspot_active
+from src.devices.wifi.scanner import scan_networks
 
-logger = logging.getLogger(__name__)
 _watchdog_thread: threading.Thread | None = None
 _running = False
+
+HOTSPOT_START_RETRY_S = 30.0  # a hotspot that will not start is not retried every tick
+SAVED_WIFI_RETRY_S = 120.0  # while the hotspot is up, how often to look for a saved network
+_last_hotspot_start = float("-inf")
+_last_saved_wifi_try = float("-inf")
 
 def notify_network_status(online: bool) -> None:
     """State machine first, so an LED fault can't stop the weighment from going offline (#13)."""
@@ -20,13 +28,44 @@ def notify_network_status(online: bool) -> None:
         try:
             getattr(__import__(mod, fromlist=[attr]), attr).set_network_status(online)
         except Exception:
-            logger.exception("[Watchdog] %s.set_network_status failed", attr)
+            logger.exception(f"[Watchdog] {attr}.set_network_status failed")
+
+
+def _try_saved_wifi() -> None:
+    """Rejoins a saved network that is back in range.
+
+    In AP mode the radio is not a client, so the facility Wi-Fi returning is never noticed on its
+    own. connect_to_wifi() drops the hotspot to try, and raises it again if the attempt fails.
+    """
+    visible = {net["ssid"] for net in scan_networks()}
+    for saved in get_saved_wifi_networks():  # most recently used first
+        ssid = saved["ssid"]
+        if ssid in visible and (password := get_wifi_password(ssid)) is not None:
+            logger.info(f"[Watchdog] Saved network '{ssid}' is in range. Leaving hotspot to rejoin it...")
+            connect_to_wifi(ssid, password)
+            return
+
+
+def _recover_offline() -> None:
+    """Offline past the threshold: raise the hotspot, or look for a way back if it is already up."""
+    global _last_hotspot_start, _last_saved_wifi_try
+    now = time.monotonic()
+    if is_hotspot_active():
+        if now - _last_saved_wifi_try >= SAVED_WIFI_RETRY_S:
+            _last_saved_wifi_try = now
+            _try_saved_wifi()
+    elif now - _last_hotspot_start >= HOTSPOT_START_RETRY_S:
+        _last_hotspot_start = _last_saved_wifi_try = now  # first look for saved Wi-Fi a full interval from now
+        logger.warning("[Watchdog] Wi-Fi lost. Activating hotspot...")
+        hotspot.start_emergency_hotspot()
 
 
 def _watchdog_tick(fails: int, threshold: int) -> int:
+    global _last_hotspot_start
     if is_watchdog_suspended() or is_nmcli_busy():
         return fails
     if is_network_connected():
+        _last_hotspot_start = float("-inf")  # the next outage raises the hotspot at once
         notify_network_status(True)
         if is_hotspot_active():
             logger.info("[Watchdog] Internet restored. Stopping emergency hotspot...")
@@ -35,9 +74,7 @@ def _watchdog_tick(fails: int, threshold: int) -> int:
     fails += 1
     if fails >= threshold:
         notify_network_status(False)
-        if not is_hotspot_active():
-            logger.warning("[Watchdog] Wi-Fi lost (%d fails). Activating hotspot...", fails)
-            hotspot.start_emergency_hotspot()
+        _recover_offline()
     return fails
 
 

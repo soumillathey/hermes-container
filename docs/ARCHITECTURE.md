@@ -1,6 +1,6 @@
 # Hermes Architecture
 
-Hermes runs on a Raspberry Pi 5 at a weighbridge. It reads the scale over UART, captures ANPR and overview camera frames, asks the local Argus service for plate readings, and uploads one entry per weighment to the Gluvok cloud. A Flask console on port 8080 and an nmcli-based hotspot with a captive portal handle diagnostics and Wi-Fi setup.
+Hermes runs on a Raspberry Pi 5 at a weighbridge. It reads the scale over UART, captures ANPR and overview camera frames, asks the local Argus service for plate readings, and uploads one entry per weighment to the Janus cloud. A Flask console on port 8080 and an nmcli-based hotspot with a captive portal handle diagnostics and Wi-Fi setup.
 
 This document describes what the code does today. For module-level detail see [CODEBASE_REFERENCE.md](CODEBASE_REFERENCE.md).
 
@@ -14,10 +14,10 @@ graph TD
     UART -->|weight| Stab[ScaleStabilityMachine]
     Stab -->|start / stable / reset| Sess[WeighbridgeSessionManager]
     Sess -->|every 1 s| Cams[Cameras: HTTP snapshot or RTSP]
-    Cams -->|JPEG| Argus[Argus /recognize]
+    Cams -->|JPEG / lossless PNG| Argus[Argus /recognize]
     Argus -->|plate or status| Sess
     Sess -->|package| Upload[CloudUpload thread]
-    Upload -->|POST /api/entries| Cloud[Gluvok cloud]
+    Upload -->|POST /api/entries/automatic| Cloud[Janus cloud]
     Watchdog[WiFiWatchdog] -->|online / offline| Stab
     Watchdog -->|offline| Hotspot[Hotspot + captive portal]
     Web[Flask console :8080] --- Sess
@@ -25,31 +25,34 @@ graph TD
 
 One weighment, in order:
 
-1. The scale reports a weight at or above `min_weight`. The stability machine starts a session, which starts a 1 s ANPR loop: every ANPR camera is grabbed and each frame is sent to Argus in a worker pool.
+1. The scale reports a weight at or above `min_weight`. The stability machine starts a session. Nothing is sent to Argus yet.
 2. Halfway through the stability window (`stability_duration / 2`), a background thread grabs every camera (ANPR and auxiliary) and compresses each frame in RAM.
-3. When the weight has stayed within `stability_tolerance` for `stability_duration` (default 10 s, ±2 kg), the stable weight is locked and a 5 s post-stability timer starts.
-4. After 5 s the session is finalized without waiting on slow Argus calls. The plate is the most frequent reading across all samples, or `NO_PLATE_DETECTED`.
+3. When the weight has stayed within `stability_tolerance` for `stability_duration` (default 10 s, ±2 kg), the stable weight is locked and a 5 s post-stability timer starts. The ANPR loop starts with it: at 0 s, 1 s, ... 5 s every ANPR camera is grabbed and each frame is queued for Argus on a 2-worker pool.
+4. After 5 s the session is finalized without waiting on slow Argus calls: requests still queued are cancelled. The plate is the most frequent reading across all samples, or `NO_PLATE_DETECTED`.
 5. If Hermes is online, a `CloudUpload_<session_id>` thread posts the package to the cloud. The state machine then ignores the scale until the weight falls below `min_weight` (one upload per truck).
 
 `main.loop()` and the UART thread both call `check_session_progress()`. The phase change inside it is lock-protected, so only one caller receives the package.
 
-### Offline, failed and errored weighments are dropped
+### The queue is opt-in: offline weighing and replay of failed uploads
 
-There is no spool, outbox or retry queue. Nothing is written to disk for a weighment.
+- By default, while the watchdog reports offline, the state machine ignores scale input and aborts any active session. A failed upload is dropped and counted, the `OutboxDrain` thread is not started, and rows left in the outbox by an earlier run stay there until the flag is on again. Meant for factories with more than one center, where an entry must never arrive late.
+- With `HERMES_OFFLINE_QUEUE=1` (read at startup; unset or `0` is off) it does neither: weights are processed offline, the session carries on, and the LED stays red until it ends (idle is yellow while offline).
+- If the package completes while offline, it is queued in the outbox and a `WEIGHMENT_QUEUED` event is logged; the drain delivers it once Wi-Fi is back.
+- With the flag on, if the upload fails in a way the cloud may accept later (network error, timeout, 5xx, 408, 429, 401/403, 404, after the in-call retries), `src/core/outbox.py` stores plate, weight, up to 3 JPEGs, `created_at`, `attempts` and the `Idempotency-Key` in SQLite (`upload_outbox`, `upload_outbox_images` in `data/hermes.db`). The key is minted once per weighment, before the first attempt.
+- The `OutboxDrain` thread (started and supervised by `main.py`) replays rows oldest first, one at a time, every 30 s and as soon as the watchdog reports Wi-Fi back. It stops the pass at the first failure and deletes a row on 200 or 201. janus dedupes on (center, key), so a replay is safe. The LED is cyan while rows wait. A cycle is skipped while the watchdog reports offline (the POST would only burn a timeout).
+- A 4xx the entry itself caused (a `400` that survives the plate and storage fallbacks, `413`, `422`, ...) is logged, dropped and counted. `401`, `403`, `404` (wrong `BASE_URL` or a route not deployed yet), `408` and `429` never delete a row: it stays and is retried. A full outbox (500 rows) refuses the new weighment with a critical log, an `OUTBOX_FULL` event and a count.
 
-- While the watchdog reports offline, the state machine ignores scale input and aborts any active session.
-- If the package completes while offline, it is discarded and a `WEIGHMENT_DISCARDED` event is logged.
-- If the upload fails (HTTP error, timeout, network error, exception), it is logged and not retried.
-
-Every dropped weighment increments `cloud.unsent_weighments` in `GET /api/status`. The dashboard shows it on the cloud card, in amber when above 0. The counter is in memory and resets on restart.
+`cloud.unsent_weighments` in `GET /api/status` counts weighments lost for good (a dropped 4xx, a full or unwritable outbox, or any failed upload while the queue is off). It is in memory and resets on restart. `cloud.outbox_pending` is the queue size (it survives restarts) and `cloud.auth_failing` is true after 3 consecutive 401/403 replies, until the next accepted upload.
 
 ### Cloud upload
 
-`POST {GLUVOK_BASE_URL}/api/entries` with HTTP Basic auth (`device_id:device_key`), timeout 20 s, multipart form fields `center_id`, `detected_vehicle_number`, `weight`, and one `file` part per camera (`truck_<label>.jpg`, labels `anpr_1`, `aux_1`, ...). If the server answers 400 with "storage" in the body, the entry is re-posted once without images. HTTP 200/201 is success. Everything else, including 409, is an error recorded as `CLOUD_AUTH_FAILED` (401), `CLOUD_AUTH_FORBIDDEN` (403), `CLOUD_VALIDATION_ERROR` (400) or `CLOUD_UPLOAD_ERROR` (other). On success the LED pulses blue for 10 s.
+`POST {BASE_URL}/api/entries/automatic` with headers `x-api-key: <device_key>` and `Idempotency-Key: <UUIDv7>` (one per weighment, reused by every retry and fallback), timeout 20 s per attempt, redirects not followed. `BASE_URL` must be `https` (plain `http` only for 127.0.0.1, ::1 or localhost); anything else stops Hermes at import with a `ValueError`. Multipart fields: `vehicle_number` (left out when no plate was read, so janus stores null), `weight`, and up to 3 `images` file parts (`truck_<label>.jpg`, sorted so ANPR cameras come first); a photo over 1 MB is dropped, since janus rejects it. Janus uploads the files to storage and stores their URLs. The center comes from the key; no `center_id` is sent. `408`, `429`, `500`, `502`, `503`, `504`, connection errors and timeouts are retried 3 times (0 s, 4 s, 8 s, or the server's `Retry-After` on `429`/`503`, capped at 60 s). A `400` naming the vehicle registration is re-posted once without `vehicle_number`; a `400` with "storage" in the body is re-posted once without images. HTTP 200 (replay) or 201 is success. Other statuses are recorded as `CLOUD_AUTH_FAILED` (401), `CLOUD_AUTH_FORBIDDEN` (403), `CLOUD_VALIDATION_ERROR` (400), `CLOUD_RATE_LIMITED` (429) or `CLOUD_UPLOAD_ERROR`. On success the LED pulses blue for 10 s.
 
 ### Images
 
-HTTP snapshots are used as received. RTSP frames are encoded once at JPEG quality 85. Before upload, every frame is downscaled to at most 1920 px and re-encoded at quality 75 (`src/services/image_compressor.py`). The cloud client sends the bytes as is; it does not compress again.
+HTTP snapshots are used as received. RTSP frames are saved as lossless PNG (`compress_level=1`), so Argus and the upload crop see the decoded pixels; Argus receives them as `frame.png`. Before upload, every photo is cut to a 16:9 region and JPEG-encoded once at quality 85, without scaling (`src/services/image_compressor.py`). The cloud client sends the bytes as is; it does not compress again, and drops any photo over 1 MB.
+
+ANPR crop: when an Argus reply carries `results[0].vehicle_box` (`[x1, y1, x2, y2]` in pixels of the frame that was sent), the session keeps the last 5 such frames per ANPR camera. When the session completes it takes the latest frame whose plate matches the winning plate (else the latest with a box) and cuts a 16:9 region around the box: the smallest 16k × 9k region that holds the box plus `anpr_crop_padding` px on every side, centred on the box and kept inside the frame where it fits. Where it does not fit, the region extends past the frame and that area is black, so the vehicle is never cut. EXIF orientation is not applied, because the box is in raw pixels. That crop becomes the camera's `anpr_N` snapshot. If there is no usable box (none sent, malformed, or empty after clamping to the frame), the largest centred 16:9 region of the frame is uploaded, as for fleet snapshots.
 
 ### ANPR statuses
 
@@ -65,14 +68,14 @@ Each Argus call yields a plate or a status code: `SUCCESS`, `NO_PLATE_DETECTED`,
 | `ScaleUART` | `ScaleUARTReader.start()` | Read serial, parse weights, drive the stability machine. Reopens the port every 5 s after a loss. |
 | `FallbackWebServer` | `start_web_server()` | Flask console, `:8080` |
 | `WiFiWatchdog` | `start_wifi_watchdog()` | Connectivity checks every 1 s |
-| `ANPRLoop_<id>` | session start | Capture ANPR frames every 1 s, dispatch to the Argus worker pool (2 workers, max 2 in flight) |
+| `ANPRLoop_<id>` | weight stabilized | Capture ANPR frames at 0 s, 1 s, ... 5 s, queue them on the Argus worker pool (2 workers) |
 | `FleetCapture_<id>` | mid-stability or stable | Capture all cameras and compress |
 | `CloudUpload_<id>` | session finalized | Upload one entry |
 | `CaptiveHTTP`, `CaptiveDNS` | hotspot start | Captive portal, only while the hotspot is up |
 
 `main.loop()` restarts the UART reader and the watchdog if their threads died. The web server and portal threads are not supervised.
 
-The watchdog is the only code that probes the network (TCP to the Gluvok cloud host first, then 1.1.1.1:53 and 8.8.8.8:53, 1.5 s each). After 5 consecutive failed checks (about 5 s if the link refuses connections, up to about 30 s if it silently drops packets) it calls `notify_network_status(False)`, which updates the stability machine first and the LED second, so an LED fault cannot stop the weighment from going offline. The UART thread reuses that verdict and never probes. The stability machine assumes online until the watchdog says otherwise.
+The watchdog is the only code that probes the network (TCP to the Janus cloud host first, then 1.1.1.1:53 and 8.8.8.8:53, 1.5 s each). After 5 consecutive failed checks (about 5 s if the link refuses connections, up to about 30 s if it silently drops packets) it calls `notify_network_status(False)`, which updates the stability machine first and the LED second, so an LED fault cannot stop the weighment from going offline. The UART thread reuses that verdict and never probes. The stability machine assumes online until the watchdog says otherwise.
 
 Locks: `ConfigManager`/`RuntimeConfig` (`RLock`), the UART line buffer, the session manager, telemetry (`_events_lock`, `_live_lock`), the Wi-Fi vault, nmcli (`nmcli_lock`, serializes all nmcli calls), `ScaleStabilityMachine` (`RLock`), `ScaleUARTReader._lifecycle_lock` (`RLock`), `_argus_probe_lock` (`Lock`).
 
@@ -80,13 +83,13 @@ Locks: `ConfigManager`/`RuntimeConfig` (`RLock`), the UART line buffer, the sess
 
 ## 3. Console security
 
-- **Credentials**: `SUPERADMIN_USER` (default `superadmin`) and `SUPERADMIN_PASS`. With `SUPERADMIN_PASS` empty, every login fails.
-- **Tokens**: `POST /api/login` returns a random 64-hex token, valid 2 h and renewed on each use. Tokens live in memory and are lost on restart. Send them as `Authorization: Bearer <token>` or `X-Auth-Token`. `POST /api/logout` revokes the token.
-- **Login limit**: 5 failed logins per client IP per 60 s, then HTTP 429. Each failure also sleeps 0.5 s. The captive portal `/connect` shares the same limiter.
-- **Anonymous `GET /api/status`** returns health only: scale state and weight, Argus online, cloud `configured` and `unsent_weighments`, Wi-Fi `connected` and `hotspot_active`. With a valid token it adds center ID, SSID, config values, latest weighment, error counts and the event log.
+- **Credentials**: `SUPERADMIN_PASS` alone; there is no user name.
+- **No login, no session**: protected routes check the credentials on every request, sent in an `X-Admin-Secret` header (URL-encoded, so non-ASCII secrets work; HTTP Basic is not accepted). The console keeps them in `sessionStorage` for the tab. The console is plain HTTP, so the password crosses the LAN on each protected request.
+- **Attempt limit**: 5 wrong credentials per client IP per 60 s, then HTTP 429 (even for the right password). Requests without credentials do not count. The captive portal `/connect` shares the same limiter.
+- **Anonymous `GET /api/status`** returns health only: scale state and weight, Argus online, cloud `unsent_weighments`, `outbox_pending` and `auth_failing`, Wi-Fi `connected` and `hotspot_active`. With valid credentials it adds SSID, config values, latest weighment, error counts and the event log.
 - **Headers** on every response: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and a Content-Security-Policy that allows only same-origin resources plus inline scripts and styles.
 - **No CORS**: no CORS headers are sent.
-- **Input**: `serial_port` must match `/dev/ttyAMA*`, `ttyS*`, `ttyUSB*`, `ttyACM*`, `serial0/1` or `serial/by-id/*`. Baud rate must be in a fixed list. Camera URLs must be http, https or rtsp. The dashboard HTML-escapes server-supplied values it renders.
+- **Input**: `serial_port` must match `/dev/ttyAMA*`, `ttyS*`, `ttyUSB*`, `ttyACM*`, `serial0/1` or `serial/by-id/*`. Baud rate must be in a fixed list. `min_weight` must be 1 to 100000 kg. Camera URLs must be http, https or rtsp. The dashboard HTML-escapes server-supplied values it renders.
 - **Logs** mask `user:pass@` in camera URLs.
 
 ---
@@ -97,8 +100,9 @@ Package `src/devices/wifi/` drives NetworkManager through `nmcli` (via `sudo -n`
 
 - When the watchdog sees 5 failed checks, it starts the emergency hotspot: SSID `hermes`, connection `hermes-hotspot`, gateway `10.42.0.1`, WPA2 passphrase from `HERMES_HOTSPOT_PASS`. If that variable is shorter than 8 characters, the hotspot refuses to start. When connectivity returns, the watchdog stops the hotspot.
 - The portal serves a Wi-Fi setup page on port 80 (falls back to 8088 with iptables redirects), a DNS responder that answers every query with the gateway IP (binds UDP 53, else 5354; iptables also redirects interface port 53 to 5354), DHCP option 114 and `/.well-known/captive-portal` (RFC 8908), and maps `hermes.local` and `hermes.config` in `/etc/hosts`.
-- `POST /connect` on the portal requires `userid` and `admin_password` (the console credentials) in the JSON body, with the shared per-IP limiter. Bodies over 4096 bytes get 413. On success it joins the network, saves it to the vault and stops the hotspot. On failure the hotspot restarts if it was up. Before joining, it deletes an existing profile only if that profile is a station-mode profile for the same SSID.
+- `POST /connect` on the portal requires `admin_password` (the console password) in the JSON body, with the shared per-IP limiter. Bodies over 4096 bytes get 413. On success it joins the network, saves it to the vault and stops the hotspot. On failure the hotspot restarts if it was up. Before joining, it deletes an existing profile only if that profile is a station-mode profile for the same SSID.
 - Saved networks are kept in the `wifi_networks` table, password in plain text. `GET /api/wifi/saved` returns SSIDs without passwords and needs a token.
+- While the hotspot is up, the watchdog scans every 120 s for a network saved in the vault. If one is in range it leaves the hotspot and rejoins it; if that fails the hotspot comes back. A hotspot that will not start is retried at most every 30 s. **Needs a test on a real Pi**: scanning while in AP mode depends on the Wi-Fi chip.
 - All nmcli runs hold a lock, and the watchdog pauses itself during hotspot and connect transitions.
 
 ---
@@ -107,23 +111,25 @@ Package `src/devices/wifi/` drives NetworkManager through `nmcli` (via `sudo -n`
 
 | Value | Source | Editable in the console |
 | :--- | :--- | :--- |
-| `device_id`, `device_key`, `center_id`, `min_weight` | `data/client.lic` (Ed25519-signed), else `src/config/client_config.py` defaults | No |
+| `device_key` | `DEVICE_KEY` in the environment or `.env` | No |
 | `anpr_server_url` | `client_config.py` (`http://127.0.0.1:8000/recognize`) | No |
-| `serial_port`, `serial_baudrate`, `stability_duration`, `stability_tolerance`, `anpr_camera_urls`, `auxiliary_camera_urls` | `runtime_config` table in `data/hermes.db`, else `client_config.py` | Yes (`POST /api/config`) |
-| `wifi_ssid`, `wifi_password` | `runtime_config` | Yes (`POST /api/wifi`) |
+| `min_weight`, `serial_port`, `serial_baudrate`, `stability_duration`, `stability_tolerance`, `anpr_camera_urls`, `auxiliary_camera_urls`, `anpr_crop_padding` | `runtime_config` table in `data/hermes.db`, else `client_config.py` | Yes (`POST /api/config`) |
+| `wifi_ssid` | `runtime_config` | Yes (`POST /api/wifi`) |
+| Wi-Fi passwords | `wifi_networks` table (the vault) in `data/hermes.db` | Yes (`POST /api/wifi`) |
 
-`client_config.py` holds no credentials: `DEVICE_ID` and `DEVICE_KEY` are empty. Without a valid license, the cloud card shows `configured: false` and uploads fail with `CLOUD_AUTH_FAILED`. An invalid or tampered license is logged and ignored; Hermes still starts. Defaults without a license: `min_weight` 200 kg, serial `/dev/ttyAMA0` at 2400 baud.
+`client_config.py` holds no credentials. There are no licence files: janus identifies the center from the key. Defaults until changed in the console: `min_weight` 200 kg, serial `/dev/ttyAMA0` at 2400 baud.
 
-### Required environment
+### Environment
 
 | Variable | Purpose |
 | :--- | :--- |
+| `DEVICE_KEY` | Janus device key, sent as `x-api-key`. Required. |
+| `BASE_URL` | Cloud base URL, `https`. Required. |
 | `SUPERADMIN_PASS` | Console and portal admin password. Required. |
 | `HERMES_HOTSPOT_PASS` | Hotspot WPA2 passphrase, 8+ characters. Required. |
-| `SUPERADMIN_USER` | Admin user name. Default `superadmin`. |
-| `FLASK_SECRET_KEY` | Read by the app factory (default is a fixed string), but nothing in the app uses Flask sessions. |
+| `HERMES_OFFLINE_QUEUE` | `1` turns the SQLite queue on: weighing continues while Wi-Fi is down, and failed uploads are replayed. Default `0`, off (single attempt with in-call retries, nothing delivered late). |
 
-`main.setup()` calls `require_runtime_secrets()` and exits if either required variable is missing. On the Pi, systemd loads them from `data/hermes.env`. The file is written by `scripts/deploy.py` from the deployer's local environment. For local runs, export them in your shell.
+The four required variables are read with no default (`src/config/env.py`): if one is missing or empty, Hermes stops at import with python-decouple's `UndefinedValueError` naming it. The Argus request timeout is a constant (30 s), not a setting. On the Pi, systemd loads them from `data/hermes.env`. The file is written by `scripts/deploy.py` from the deployer's local environment. For local runs, put them in `.env` (see `.env.example`). Every variable is read with python-decouple: the process environment first, then `.env`.
 
 ---
 
@@ -131,29 +137,26 @@ Package `src/devices/wifi/` drives NetworkManager through `nmcli` (via `sudo -n`
 
 `scripts/deploy.py --host <user>@<pi-host>`:
 
-1. Requires `SUPERADMIN_PASS` and `HERMES_HOTSPOT_PASS` in the local environment, or exits.
-2. Optionally signs `data/client.lic` (`--device-id`, `--device-key`, `--center-id`, `--min-weight`) with `scripts/keygen.py`.
-3. Rsyncs the repo to `/opt/hermes`, runs `uv sync`, builds the native binary with Nuitka (`scripts/build.py`), then deletes all `.py` files, `scripts/`, `tests/` and `docs/` on the Pi.
-4. Writes `data/hermes.env` (mode 600; required secrets plus `GLUVOK_BASE_URL`/`ANPR_SERVER_TIMEOUT` when set locally) and uploads `data/client.lic`.
-5. Creates the system user `hermes` (groups `dialout`, `gpio`, `netdev`), installs `/etc/sudoers.d/hermes` after `visudo -c`, and installs and restarts the `hermes` systemd unit.
+1. Requires `DEVICE_KEY`, `BASE_URL`, `SUPERADMIN_PASS` and `HERMES_HOTSPOT_PASS` in the local environment, or exits.
+2. Rsyncs the repo to `/opt/hermes` (never `data/` or `.env`: the Pi's database and your local secrets stay where they are), runs `uv sync --locked`, builds the native binary with Nuitka (`scripts/build.py`), then deletes all `.py` files, `scripts/`, `tests/` and `docs/` on the Pi.
+3. Writes `data/hermes.env` (mode 600; the four required settings, plus `HERMES_OFFLINE_QUEUE` when set locally).
+4. Creates the system user `hermes` (groups `dialout`, `gpio`, `netdev`), installs `/etc/sudoers.d/hermes` after `visudo -c`, and installs and restarts the `hermes` systemd unit.
 
 The service runs as user `hermes` with `ProtectSystem=strict`, write access limited to `data/`, `/etc/hosts` and the NetworkManager dnsmasq directory, and `CAP_NET_BIND_SERVICE` for port 80. The sudoers drop-in allows only the commands Hermes runs with `sudo -n`: `nmcli`, the portal's `iptables` rules, `fuser -k -9 80/tcp`, and the `/etc/hosts` and dnsmasq file edits.
 
 **Needs a test on a real Pi.** The non-root user, sudoers drop-in and unit hardening have unit tests but have not been run on hardware.
 
-Licensing: `src/config/license.py` verifies the license signature against an embedded public key.
-
 ---
 
 ## 7. Local storage
 
-`data/hermes.db` (SQLite, WAL) holds two tables: `runtime_config` (key, JSON value) and `wifi_networks`. Weighments, frames and uploads are never stored.
+`data/hermes.db` (SQLite, WAL) holds four tables: `runtime_config` (key, JSON value), `wifi_networks`, and the outbox pair `upload_outbox` and `upload_outbox_images`, which keep a weighment and its images only until the cloud accepts it (section 1). Frames and delivered weighments are never stored.
 
 ---
 
 ## 8. RGB LED
 
-GPIO 17 red, 27 green, 22 blue (via `python-periphery`, mock mode when no GPIO). Green: idle and online. Red: weighment in progress. Yellow: offline. Blue: 10 s pulse after a successful upload.
+GPIO 17 red, 27 green, 22 blue (via `python-periphery`, mock mode when no GPIO). The controller shows the highest-ranking state that applies. Magenta: the cloud did not answer and the upload is being retried; with the queue off it stays until the truck leaves if the retries run out. Red: weighment in progress (stays red offline with `HERMES_OFFLINE_QUEUE=1`). Blue: 10 s pulse once the weighment is recorded, meaning uploaded, or queued when the queue is on. Yellow: offline. Cyan: online with weighments still in the outbox. Green: online, ready, outbox empty.
 
 ---
 

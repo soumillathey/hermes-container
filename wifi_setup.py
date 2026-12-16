@@ -2,11 +2,15 @@
 from __future__ import annotations
 
 import argparse
-import os
 import signal
 import sys
 import time
 
+from src.logger import setup_logging
+
+setup_logging("WARNING")  # before src.devices loads and logs; the CLI prints its own progress
+
+from src.config.env import required
 from src.devices.wifi import (
     DEFAULT_HOTSPOT_SSID,
     connect_to_wifi,
@@ -45,7 +49,7 @@ def main() -> None:
 
     signal.signal(signal.SIGINT, _shutdown)
     signal.signal(signal.SIGTERM, _shutdown)
-    ssid, pwd = args.ssid or DEFAULT_HOTSPOT_SSID, args.password or os.getenv("HERMES_HOTSPOT_PASS", "")
+    ssid, pwd = args.ssid or DEFAULT_HOTSPOT_SSID, args.password or required("HERMES_HOTSPOT_PASS")
 
     if args.hotspot or not is_network_connected():
         print(f"[WiFi Setup] Initiating emergency hotspot '{ssid}'...")

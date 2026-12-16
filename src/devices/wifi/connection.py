@@ -1,15 +1,15 @@
 """connection.py — Connects device to facility Wi-Fi networks via nmcli."""
 from __future__ import annotations
 
-import logging
 import re
 import sqlite3
+
+from loguru import logger
 
 from src.core.wifi_vault import save_wifi_network
 from src.devices.wifi import hotspot, runner
 from src.devices.wifi.activity import suspend_watchdog
 
-logger = logging.getLogger(__name__)
 _MAX_SSID_BYTES = 32
 
 
@@ -24,13 +24,6 @@ def get_active_wifi_ssid(iface: str | None = None) -> str | None:
         if len(parts) >= 2 and parts[1].strip() == dev and not parts[0].strip().endswith("-hotspot"):
             return parts[0].strip()
     return None
-
-
-def get_existing_profile(ssid: str) -> bool:
-    if not runner.is_nmcli_available() or runner.SIMULATION_STATE["enabled"]:
-        return True
-    code, out = runner.run_nmcli(["-t", "-f", "NAME", "connection", "show"])
-    return code == 0 and ssid in [line.strip() for line in out.splitlines()]
 
 
 def _is_client_profile_for(ssid: str) -> bool:
@@ -68,7 +61,7 @@ def connect_to_wifi(ssid: str, password: str = "", iface: str | None = None) -> 
     ok, msg = connect_wifi(ssid, password, iface)
     if ok:
         try: save_wifi_network(ssid, password)
-        except (sqlite3.Error, OSError) as e: logger.warning("Failed to save to vault: %s", e)
+        except (sqlite3.Error, OSError) as e: logger.warning(f"Failed to save to vault: {e}")
         hotspot.stop_emergency_hotspot()
         notify_network_status(True)
         return True, msg

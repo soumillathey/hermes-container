@@ -4,20 +4,11 @@ import logging
 import threading
 from typing import Any
 
+from loguru import logger
 from werkzeug.serving import BaseWSGIServer, WSGIRequestHandler, make_server
 
-from src.core.telemetry import (
-    get_error_counts,
-    get_latest_weighment,
-    get_system_events,
-    record_error_event,
-    record_system_event,
-    record_weighment_result,
-    reset_state,
-)
+from src.core.telemetry import record_system_event
 from src.web.app import create_app
-
-logger = logging.getLogger(__name__)
 
 
 class HermesWSGIRequestHandler(WSGIRequestHandler):
@@ -105,14 +96,6 @@ def stop_web_server() -> None:
 
 __all__ = [
     "FallbackWebServer",
-    "get_error_counts",
-    "get_latest_weighment",
-    "get_system_events",
-    "record_error_event",
-    "record_system_event",
-    "record_weighment_result",
-    "reset_state",
     "start_web_server",
     "stop_web_server",
-    "web_server",
 ]

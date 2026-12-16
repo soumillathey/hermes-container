@@ -11,11 +11,11 @@ import sysconfig
 _IMPORT_ALL = """
 import importlib, pkgutil, sys
 import src
-from src.services.image_compressor import compress_image_bytes
+from src.services.image_compressor import crop_jpeg
 for m in pkgutil.walk_packages(src.__path__, "src."):
     importlib.import_module(m.name)
     assert not sys._is_gil_enabled(), m.name
-compress_image_bytes(b"\\xff\\xd8not-a-jpeg")  # loads Pillow's lazy JPEG plugin path
+crop_jpeg(b"\\xff\\xd8not-a-jpeg")  # loads Pillow's lazy JPEG plugin path
 import main  # noqa: F401
 assert not sys._is_gil_enabled(), "main"
 """
@@ -31,15 +31,15 @@ def test_importing_all_of_src_keeps_gil_disabled():
     res = subprocess.run(
         [sys.executable, "-W", "error::RuntimeWarning", "-c", _IMPORT_ALL],
         capture_output=True, text=True, timeout=60, check=False,
-        env={"SUPERADMIN_PASS": "x", "HERMES_HOTSPOT_PASS": "x" * 8, "PATH": ""},
+        env={"DEVICE_KEY": "x", "BASE_URL": "https://x.test", "SUPERADMIN_PASS": "x", "HERMES_HOTSPOT_PASS": "x" * 8, "PATH": ""},
     )
     assert res.returncode == 0, res.stderr[-2000:]
 
 
-def test_startup_warns_when_gil_is_enabled(monkeypatch):
+def test_startup_warns_when_gil_is_enabled(monkeypatch, restore_logging):
     saved = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM)}
     try:
-        import main  # module-level code installs SIGINT/SIGTERM handlers and resets logging; undone below
+        import main  # module-level code installs SIGINT/SIGTERM handlers (undone below) and sets up logging (undone by restore_logging)
     finally:
         for sig, handler in saved.items():
             signal.signal(sig, handler)

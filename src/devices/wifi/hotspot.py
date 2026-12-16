@@ -1,20 +1,19 @@
 """hotspot.py — Manages the emergency Wi-Fi hotspot AP via nmcli."""
 from __future__ import annotations
 
-import logging
-import os
+from loguru import logger
 
+from src.config.env import required
 from src.devices.wifi import constants, runner
 from src.devices.wifi.activity import suspend_watchdog
 from src.devices.wifi.ip import get_hotspot_ip
 from src.devices.wifi.portal_capport import setup_nm_capport_config
 
-logger = logging.getLogger(__name__)
 _hotspot_active = False
 C_SSID, C_CON = constants.DEFAULT_HOTSPOT_SSID, constants.HOTSPOT_CON_NAME
-C_PASS = os.getenv("HERMES_HOTSPOT_PASS", "")
+C_PASS = required("HERMES_HOTSPOT_PASS")
 
-def is_hotspot_active(con_name: str = C_CON) -> bool:
+def is_hotspot_active() -> bool:
     sim = runner.SIMULATION_STATE
     return bool(sim.get("hotspot_active", _hotspot_active)) if not runner.is_nmcli_available() or sim["enabled"] else _hotspot_active
 
@@ -40,7 +39,7 @@ def start_hotspot(ssid: str = C_SSID, password: str = C_PASS, iface: str | None 
         code, out = runner.run_nmcli(["device", "wifi", "hotspot", "ifname", dev, "con-name", con_name, "ssid", ssid, "password", password])
     _hotspot_active = (code == 0)
     suspend_watchdog(10.0)
-    logger.log(logging.INFO if _hotspot_active else logging.ERROR, "[WiFi] Hotspot '%s': %s", ssid, get_hotspot_ip(dev) if _hotspot_active else out)
+    logger.log("INFO" if _hotspot_active else "ERROR", f"[WiFi] Hotspot '{ssid}': {get_hotspot_ip(dev) if _hotspot_active else out}")
     return _hotspot_active
 
 
@@ -62,9 +61,10 @@ def start_emergency_hotspot(ssid: str = C_SSID, password: str = C_PASS, iface: s
     from src.devices.wifi.watchdog import notify_network_status
     notify_network_status(False)
     setup_nm_capport_config()
-    ok = start_hotspot(ssid, password, iface)
+    if not start_hotspot(ssid, password, iface):
+        return False
     dev = iface or runner.get_wifi_interface()
-    return bool(portal_service.start(ip=get_hotspot_ip(dev), iface=dev) and ok) if ok else False
+    return portal_service.start(ip=get_hotspot_ip(dev), iface=dev)
 
 
 def stop_emergency_hotspot(con_name: str = C_CON) -> bool:

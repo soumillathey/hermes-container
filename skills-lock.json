@@ -1,11 +1,32 @@
 {
-  "version": 1,
   "skills": {
+    "apple-design": {
+      "commit": "f2a50de0df80919bea4a498af1c7d2b38bce5ebf",
+      "computedHash": "163ba8b42c7d9d5ccb08674266d4727c9ec610b9d876c906b1f29ce5e0d933da",
+      "skillPath": "skills/apple-design/SKILL.md",
+      "source": "emilkowalski/skills",
+      "sourceType": "github"
+    },
+    "deslop": {
+      "commit": "eb55343ae3a4756eb49fee9367d1e870992414b4",
+      "computedHash": "104e1041830c5ad58da3805289a77dbba4eee7dd96d4547b3eaeecbd761618d8",
+      "skillPath": "cursor-team-kit/skills/deslop/SKILL.md",
+      "source": "cursor/plugins",
+      "sourceType": "github"
+    },
+    "find-skills": {
+      "commit": "6de9f49a6025650df82d05dabae7a0a5c3f254ad",
+      "computedHash": "7bc223e2aafbdbf6e50ea243ba6ef67fe432bb069ab439fea0390795dac0bf7f",
+      "skillPath": "skills/find-skills/SKILL.md",
+      "source": "vercel-labs/skills",
+      "sourceType": "github"
+    },
     "flask-python": {
-      "source": "mindrally/skills",
-      "sourceType": "github",
+      "computedHash": "3da37cc364ab68a296d11d42898c96132638e16c07b40dd21a153b953677a9d7",
       "skillPath": "flask-python/SKILL.md",
-      "computedHash": "7e55af409afc150c883017cbd8ee290d480b3f8013aab813db40868829707369"
+      "source": "mindrally/skills",
+      "sourceType": "github"
     }
-  }
+  },
+  "version": 2
 }

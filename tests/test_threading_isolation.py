@@ -9,9 +9,10 @@ from src.core.stability import ScaleStabilityMachine
 
 
 class TestThreadingIsolation(unittest.TestCase):
-    @patch("src.integrations.gluvok.post_to_cloud")
+    @patch("src.integrations.janus.post_to_cloud")
     @patch("src.devices.is_wifi_connected", return_value=True)
     def test_trigger_upload_is_non_blocking(self, _mock_wifi, mock_post):
+        mock_post.return_value = (False, None, "HTTP 503: down", False)  # queued, into the test's outbox db
         machine = ScaleStabilityMachine()
         package = {"session_id": "TEST_SESSION_ASYNC", "weight": 25000.0, "anpr_plate": "MH12AB1234"}
 
@@ -22,10 +23,14 @@ class TestThreadingIsolation(unittest.TestCase):
         # Trigger should return instantaneously (< 0.05s) to never stall scale UART
         self.assertLess(elapsed, 0.05)
         self.assertEqual(session_id, "TEST_SESSION_ASYNC")
+        # The upload thread must finish while the outbox db is still the test's temporary one
+        for thread in threading.enumerate():
+            if thread.name == "CloudUpload_TEST_SESSION_ASYNC":
+                thread.join(timeout=2.0)
 
 
-    @patch("src.core.session.capture_anpr_snapshots", return_value=[])
-    @patch("src.core.session.capture_all_camera_snapshots")
+    @patch("src.core.session.anpr_sampling.capture_anpr_snapshots", return_value=[])
+    @patch("src.core.session.fleet_capture.capture_all_camera_snapshots")
     def test_on_weight_stabilized_is_non_blocking(self, mock_capture, _mock_anpr):
         sm = WeighbridgeSessionManager()
         aux_captured_event = threading.Event()
@@ -76,7 +81,7 @@ class TestThreadingIsolation(unittest.TestCase):
                             serial_port=f"/dev/ttyUSB{idx}",
                             serial_baudrate=1200 + (idx * 100),
                         )
-                        cm.update_wifi_credentials(f"SSID_{idx}_{i}", f"PASS_{idx}_{i}")
+                        cm.update_wifi_ssid(f"SSID_{idx}_{i}")
                 except (OSError, json.JSONDecodeError, ValueError, KeyError, RuntimeError) as e:
                     errors.append(e)
 
@@ -86,7 +91,6 @@ class TestThreadingIsolation(unittest.TestCase):
                         _ = cm.weight_threshold
                         _ = cm.serial_baudrate
                         _ = cm.auxiliary_camera_urls
-                        _ = cm._build_data_dict()
                         time.sleep(0.001)
                 except (OSError, json.JSONDecodeError, ValueError, KeyError, RuntimeError) as e:
                     errors.append(e)

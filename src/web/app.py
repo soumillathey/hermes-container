@@ -17,10 +17,7 @@ def create_app(test_config: dict[str, Any] | None = None) -> Flask:
         template_folder=TEMPLATES_DIR,
     )
 
-    app.config.from_mapping(
-        SECRET_KEY=os.getenv("FLASK_SECRET_KEY", "hermes-insecure-secret-key"),
-        JSON_SORT_KEYS=False,
-    )
+    app.config.from_mapping(JSON_SORT_KEYS=False)
 
     if test_config:
         app.config.update(test_config)

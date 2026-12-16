@@ -1,7 +1,6 @@
 """scanner.py — Scans and deduplicates nearby Wi-Fi access points via nmcli."""
 from __future__ import annotations
 
-import logging
 from typing import Any
 
 from src.devices.wifi.runner import (
@@ -10,8 +9,6 @@ from src.devices.wifi.runner import (
     is_nmcli_available,
     run_nmcli,
 )
-
-logger = logging.getLogger(__name__)
 
 
 def _parse_nmcli_line(line: str) -> dict[str, Any] | None:
@@ -45,9 +42,4 @@ def scan_networks(iface: str | None = None) -> list[dict[str, Any]]:
     return sorted(results.values(), key=lambda x: int(x["signal"]), reverse=True)
 
 
-def get_available_networks() -> list[dict[str, Any]]:
-    """Public Hermes API adapter for scanning nearby networks."""
-    return scan_networks()
-
-
-__all__ = ["get_available_networks", "scan_networks"]
+__all__ = ["scan_networks"]

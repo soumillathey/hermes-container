@@ -20,10 +20,10 @@ from src.core.session import WeighbridgeSessionManager
 from src.core.stability import ScaleStabilityMachine, ScaleState
 from src.devices.scale import ScaleUARTReader
 from src.integrations.anpr import dispatch_anpr_batch
-from src.services.image_compressor import compress_image_bytes
+from src.services.image_compressor import crop_jpeg
 from src.web import auth
 from src.web.app import create_app
-from src.web.blueprints import api
+from src.web.blueprints.api import status as api
 
 
 class _ArgusStub(BaseHTTPRequestHandler):
@@ -166,10 +166,10 @@ def test_parallel_compression_is_deterministic():
     img = Image.radial_gradient("L").resize((3840, 2160)).convert("RGB")
     buf = io.BytesIO()
     img.save(buf, "JPEG", quality=90)
-    expected = compress_image_bytes(buf.getvalue())
+    expected = crop_jpeg(buf.getvalue())
 
     with ThreadPoolExecutor(8) as ex:
-        outs = list(ex.map(compress_image_bytes, [buf.getvalue()] * 64))
+        outs = list(ex.map(crop_jpeg, [buf.getvalue()] * 64))
 
     assert expected is not None and outs == [expected] * 64
 
@@ -177,7 +177,7 @@ def test_parallel_compression_is_deterministic():
 def test_parallel_anpr_capture_records_every_result(monkeypatch, argus_url):
     monkeypatch.setattr(ConfigManager, "anpr_server_url", property(lambda _self: argus_url))
     monkeypatch.setattr(
-        "src.core.session.capture_anpr_snapshots",
+        "src.core.session.anpr_sampling.capture_anpr_snapshots",
         lambda: [(cam, f"http://cam{cam}", b"\xff\xd8" + bytes(5_000)) for cam in (1, 2)],
     )
     sm = WeighbridgeSessionManager()
@@ -239,19 +239,14 @@ def test_stability_machine_survives_parallel_weights_and_network_flaps(monkeypat
     assert machine.state == ScaleState.SCALE_IDLE
 
 
-def test_login_limiter_and_tokens_lose_no_updates():
+def test_login_limiter_loses_no_updates():
     auth.reset_auth_state()
     try:
         with ThreadPoolExecutor(16) as ex:
             list(ex.map(lambda _: [auth.record_failed_login("10.0.0.7") for _ in range(100)], range(16)))
-            tokens = list(ex.map(lambda _: auth.create_session_token(), range(400)))
-            valid = list(ex.map(auth.validate_session_token, tokens))
-            list(ex.map(auth.revoke_session_token, tokens))
 
         assert len(auth._failed_login_attempts["10.0.0.7"]) == 1600
         assert auth.is_rate_limited("10.0.0.7")
-        assert len(set(tokens)) == 400 and all(valid)
-        assert not any(auth.validate_session_token(t) for t in tokens)
     finally:
         auth.reset_auth_state()
 
