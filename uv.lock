@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.14"
 
 [[package]]
@@ -191,6 +191,9 @@ dependencies = [
 ]
 
 [package.dev-dependencies]
+build = [
+    { name = "nuitka" },
+]
 dev = [
     { name = "nuitka" },
     { name = "pytest" },
@@ -211,6 +214,7 @@ requires-dist = [
 ]
 
 [package.metadata.requires-dev]
+build = [{ name = "nuitka", specifier = ">=4.4" }]
 dev = [
     { name = "nuitka", specifier = ">=4.4" },
     { name = "pytest", specifier = ">=9.1.1" },

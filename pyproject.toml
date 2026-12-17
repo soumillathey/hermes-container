@@ -16,8 +16,11 @@ dependencies = [
 ]
 
 [dependency-groups]
-dev = [
+build = [
     "nuitka>=4.4",
+]
+dev = [
+    { include-group = "build" },
     "pytest>=9.1.1",
     "ruff>=0.16.6",
     "ty>=0.0.79",
