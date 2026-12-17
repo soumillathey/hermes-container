@@ -1,4 +1,4 @@
-FROM ubuntu:26.04
+FROM docker.io/library/ubuntu:26.04
 
 ARG DEBIAN_FRONTEND=noninteractive
 
@@ -18,7 +18,7 @@ COPY .python-version pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev --no-cache
 
 COPY main.py run.sh README.md src.*.so ./
-RUN --mount=type=bind,target=/tmp/ctx if [ -f /tmp/ctx/yolo26n.onnx ]; then cp /tmp/ctx/yolo26n.onnx /app/; fi
+RUN --mount=type=bind,source=.,target=/tmp/ctx if [ -f /tmp/ctx/yolo26n.onnx ]; then cp /tmp/ctx/yolo26n.onnx /app/; fi
 COPY scripts/ ./scripts/
 COPY src/web/templates/ ./src/web/templates/
 COPY src/web/static/ ./src/web/static/

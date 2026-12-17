@@ -55,29 +55,58 @@ sudo journalctl -u hermes -f
 cd /opt/hermes && ./run.sh        # run in the foreground
 ```
 
-## Run with Docker (GHCR on Raspberry Pi)
+## Run with Podman Quadlet (GHCR on Raspberry Pi)
 
-If the GHCR package is private, authenticate once on the Pi:
-
-```bash
-docker login ghcr.io
-```
-
-Prepare the `data/` directory with `data/hermes.env` (from `.env.example`):
+Install Podman on the Pi if it is not already present:
 
 ```bash
-mkdir -p data
-cp .env.example data/hermes.env
-# Edit data/hermes.env to set DEVICE_KEY, BASE_URL, SUPERADMIN_PASS, and HERMES_HOTSPOT_PASS (8+ chars)
+sudo apt-get update && sudo apt-get install -y podman
 ```
 
-Start, inspect logs, and update manually with `docker compose` (uses `docker-compose.yml` in Full Pi mode):
+If the GHCR package is private, authenticate once as root on the Pi:
 
 ```bash
-docker compose up -d
-docker compose logs -f
-docker compose pull && docker compose up -d
+sudo podman login ghcr.io
 ```
+
+Create the host directories required for the bind mounts (Podman requires host mount paths to exist before starting) and prepare `/opt/hermes/data/hermes.env` from `.env.example`:
+
+```bash
+sudo mkdir -p /opt/hermes/data /etc/NetworkManager/dnsmasq-shared.d
+sudo cp .env.example /opt/hermes/data/hermes.env
+sudo chmod 600 /opt/hermes/data/hermes.env
+# Edit /opt/hermes/data/hermes.env to set DEVICE_KEY, BASE_URL, SUPERADMIN_PASS, and HERMES_HOTSPOT_PASS (8+ chars)
+```
+
+Install the rootful Quadlet unit (`hermes.container`), reload systemd so `podman-system-generator` creates and auto-enables `hermes.service` via `[Install] WantedBy=multi-user.target` (do not run `systemctl enable hermes`), and start the service:
+
+```bash
+sudo mkdir -p /etc/containers/systemd
+sudo cp hermes.container /etc/containers/systemd/hermes.container
+sudo systemctl daemon-reload
+sudo systemctl start hermes
+```
+
+Check service status, inspect logs, and update manually:
+
+```bash
+sudo systemctl status hermes
+sudo journalctl -u hermes -f
+sudo podman logs -f hermes
+sudo podman pull ghcr.io/soumillathey/hermes-container:release && sudo systemctl restart hermes
+```
+
+### Build locally with Podman
+
+`Containerfile` expects a release-bundle build context containing the compiled `src.*.so` Nuitka module:
+
+```bash
+podman build --platform linux/arm64 -f Containerfile -t ghcr.io/soumillathey/hermes-container:local .
+```
+
+### CI/CD publishing
+
+`.github/workflows/release.yml` builds the ARM64 Nuitka release bundle (`Containerfile`, `.containerignore`, and `hermes.container`), and `.github/workflows/publish-ghcr.yml` builds and pushes `ghcr.io/soumillathey/hermes-container` (`linux/arm64`) to GHCR using Podman.
 
 ## Console
 

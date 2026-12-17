@@ -82,9 +82,9 @@ jobs:
 
           cp compiled_dist/src.*.so "${RELEASE_DIR}/"
           cp pyproject.toml uv.lock README.md .python-version main.py run.sh "${RELEASE_DIR}/"
-          [ -f Dockerfile ] && cp Dockerfile "${RELEASE_DIR}/"
-          [ -f .dockerignore ] && cp .dockerignore "${RELEASE_DIR}/"
-          [ -f docker-compose.yml ] && cp docker-compose.yml "${RELEASE_DIR}/"
+          [ -f Containerfile ] && cp Containerfile "${RELEASE_DIR}/"
+          [ -f .containerignore ] && cp .containerignore "${RELEASE_DIR}/"
+          [ -f hermes.container ] && cp hermes.container "${RELEASE_DIR}/"
           [ -f .env.example ] && cp .env.example "${RELEASE_DIR}/"
           [ -f yolo26n.onnx ] && cp yolo26n.onnx "${RELEASE_DIR}/"
           [ -d scripts ] && cp -r scripts "${RELEASE_DIR}/"
