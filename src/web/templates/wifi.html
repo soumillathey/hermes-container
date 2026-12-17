@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Janus Hermes — Wi-Fi Setup</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/wifi_portal.css') }}">
+</head>
+<body>
+
+  <!-- Superadmin Security Modal -->
+  <div id="admin-login-overlay" class="modal-overlay">
+    <div class="modal-card">
+      <div class="modal-logo">
+        <svg viewBox="0 0 200 200" fill="none" style="width:28px;height:28px">
+          <circle cx="100" cy="28" r="16" fill="#38bdf8"/>
+          <path d="M100 50 L100 70" stroke="#38bdf8" stroke-width="12" stroke-linecap="round"/>
+          <path d="M56 160 L100 60 L144 160" stroke="#38bdf8" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+          <path d="M42 160 L100 40 L158 160" stroke="#38bdf8" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+          <rect x="36" y="155" width="128" height="14" rx="7" fill="#38bdf8"/>
+        </svg>
+      </div>
+      <h3 class="modal-title">Wi-Fi Administration</h3>
+      <p class="modal-sub">Enter the superadmin password to configure facility network</p>
+
+      <form onsubmit="handleLogin(event)">
+        <div class="form-group">
+          <label for="admin-pass">Password</label>
+          <div class="input-wrap">
+            <input type="password" id="admin-pass" placeholder="••••••••" autocomplete="current-password" required />
+            <button type="button" class="eye-btn" onclick="togglePass('admin-pass')">Show</button>
+          </div>
+        </div>
+        <div id="login-error" class="alert-box error" style="margin-bottom:14px;margin-top:0"></div>
+        <button type="submit" id="login-btn" class="btn-primary" style="width:100%">Sign In</button>
+      </form>
+      <div class="modal-footer">NetworkManager (nmcli) engine • Superadmin password required</div>
+    </div>
+  </div>
+
+  <!-- Header Branding -->
+  <div class="header-bar">
+    <div class="brand">
+      <div class="logo-box">
+        <svg viewBox="0 0 200 200" fill="none" style="width:24px;height:24px">
+          <circle cx="100" cy="28" r="16" fill="#38bdf8"/>
+          <path d="M100 50 L100 70" stroke="#38bdf8" stroke-width="12" stroke-linecap="round"/>
+          <path d="M56 160 L100 60 L144 160" stroke="#38bdf8" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+          <path d="M42 160 L100 40 L158 160" stroke="#38bdf8" stroke-width="12" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+          <rect x="36" y="155" width="128" height="14" rx="7" fill="#38bdf8"/>
+        </svg>
+      </div>
+      <div>
+        <div class="brand-title">JANUS <span class="badge-tag">NMCLI WIFI</span></div>
+        <div class="brand-sub">Hermes NetworkManager Portal</div>
+      </div>
+    </div>
+    <div id="auth-status-badge" class="badge-tag" style="background:#18181b;color:#71717a;border-color:#27272a;cursor:pointer" onclick="lockAdmin()">LOCKED</div>
+  </div>
+
+  <!-- Main Wi-Fi Configuration Panel -->
+  <div id="wifi-panel" class="panel panel-locked">
+    <div class="panel-header">
+      <div class="panel-title-wrap">
+        <div class="icon-badge">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>
+        </div>
+        <div>
+          <h2 class="panel-title">Wi-Fi Configuration</h2>
+          <p class="panel-desc">Powered by Linux NetworkManager (nmcli) captive portal</p>
+        </div>
+      </div>
+      <span id="status-pill" class="status-badge hotspot">CHECKING...</span>
+    </div>
+
+    <!-- Scanned Nearby Wi-Fi Networks Section -->
+    <div class="networks-section">
+      <div class="section-header">
+        <span>Available Wi-Fi Networks</span>
+        <button type="button" class="refresh-btn" onclick="loadNetworks()">Scan</button>
+      </div>
+      <div id="networks-list" class="networks-list">
+        <div style="padding:12px;font-size:0.75rem;color:#71717a;text-align:center">Scanning for networks...</div>
+      </div>
+    </div>
+
+    <!-- Known Saved Networks Vault -->
+    <div id="saved-section" class="saved-section hidden">
+      <div class="section-header">
+        <span>Known Saved Networks</span>
+        <button type="button" class="clear-btn" onclick="clearSaved()">Clear Saved</button>
+      </div>
+      <div id="saved-chips" class="chips-wrap"></div>
+    </div>
+
+    <!-- Wi-Fi Connect Form -->
+    <form onsubmit="connectWifi(event)">
+      <div class="form-group">
+        <label for="wifi-ssid">Network SSID</label>
+        <input type="text" id="wifi-ssid" placeholder="Select above or type SSID" required />
+      </div>
+      <div class="form-group">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px">
+          <label for="wifi-password" style="margin-bottom:0">Password</label>
+          <span id="vault-badge" class="vault-tag hidden">Saved in Vault</span>
+        </div>
+        <div class="input-wrap">
+          <input type="password" id="wifi-password" placeholder="••••••••" />
+          <button type="button" class="eye-btn" onclick="togglePass('wifi-password')">Show</button>
+        </div>
+      </div>
+      <div id="alert" class="alert-box"></div>
+      <div class="btn-row">
+        <button type="submit" id="submit-btn" class="btn-primary">Save & Connect</button>
+        <button type="button" class="btn-secondary" onclick="clearSaved()">Clear All</button>
+      </div>
+    </form>
+  </div>
+
+  <script src="{{ url_for('static', filename='js/motion.js') }}"></script>
+  <script src="{{ url_for('static', filename='js/wifi_portal.js') }}"></script>
+</body>
+</html>

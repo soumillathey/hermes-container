@@ -1,0 +1,15 @@
+.git
+.venv
+__pycache__
+**/__pycache__
+*.pyc
+**/*.pyc
+.env
+data/
+*.db*
+**/*.db*
+dist/
+compiled_dist/
+build_tmp/
+tests/
+docs/

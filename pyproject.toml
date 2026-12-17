@@ -1,0 +1,35 @@
+[project]
+name = "hermes"
+version = "0.1.0"
+description = "Janus Weighbridge ANPR & Camera Integration Controller"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "av>=19.0.2",
+    "flask>=3.1.3",
+    "loguru>=0.8.0",
+    "pillow>=13.0.0",
+    "pyserial>=3.5",
+    "python-decouple>=3.8",
+    "python-periphery>=2.4.2",
+    "requests>=2.34.2",
+]
+
+[dependency-groups]
+build = [
+    "nuitka>=4.4",
+]
+dev = [
+    { include-group = "build" },
+    "pytest>=9.1.1",
+    "ruff>=0.16.6",
+    "ty>=0.0.79",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+
+[tool.ruff.lint]
+# loguru's logger, so `except Exception: logger.exception(...)` counts as logged, as it did for stdlib logging (BLE001)
+logger-objects = ["loguru.logger"]
